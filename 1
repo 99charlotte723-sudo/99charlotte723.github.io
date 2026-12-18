@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="小聊">
+<title>小聊</title>
+<style>
+  :root{
+    --bg:#0e0f12; --panel:#17191e; --line:#2a2d35; --text:#e8eaee; --dim:#8b919c;
+    --accent:#5b8cff;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{height:100%;margin:0;}
+  body{
+    background:var(--bg); color:var(--text);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+    display:flex; flex-direction:column;
+    padding-top:env(safe-area-inset-top);
+  }
+  header{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:12px 16px; border-bottom:1px solid var(--line);
+    font-weight:600; letter-spacing:.5px;
+  }
+  header button{
+    background:none;border:none;color:var(--dim);font-size:15px;padding:4px 6px;
+  }
+  #msgs{
+    flex:1; overflow-y:auto; padding:16px 14px 8px;
+    display:flex; flex-direction:column; gap:12px;
+    -webkit-overflow-scrolling:touch;
+  }
+  .bubble{
+    max-width:84%; padding:10px 13px; border-radius:16px;
+    white-space:pre-wrap; word-break:break-word; font-size:15.5px;
+    line-height:1.6;
+  }
+  .user{
+    align-self:flex-end; background:var(--accent); color:#fff;
+    border-bottom-right-radius:5px;
+  }
+  .assistant{
+    align-self:flex-start; background:var(--panel);
+    border:1px solid var(--line); border-bottom-left-radius:5px;
+  }
+  .assistant.pending{color:var(--dim);}
+  #composer{
+    display:flex; gap:8px; padding:10px 12px;
+    padding-bottom:calc(10px + env(safe-area-inset-bottom));
+    border-top:1px solid var(--line); background:var(--bg);
+  }
+  #input{
+    flex:1; resize:none; max-height:120px; min-height:42px;
+    background:var(--panel); color:var(--text);
+    border:1px solid var(--line); border-radius:12px;
+    padding:10px 12px; font:inherit; outline:none;
+  }
+  #send{
+    width:64px; border:none; border-radius:12px; background:var(--accent);
+    color:#fff; font-size:15px; font-weight:600;
+  }
+  #send:disabled{opacity:.4;}
+  #settings{
+    position:fixed; inset:0; background:rgba(0,0,0,.65);
+    display:none; align-items:flex-end; z-index:10;
+  }
+  #settings.on{display:flex;}
+  .sheet{
+    width:100%; background:var(--panel); border-radius:18px 18px 0 0;
+    padding:18px 16px calc(18px + env(safe-area-inset-bottom));
+    max-height:86vh; overflow-y:auto;
+  }
+  .sheet h2{margin:0 0 14px;font-size:17px;}
+  .field{margin-bottom:14px;}
+  .field label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;}
+  .field input, .field textarea{
+    width:100%; background:var(--bg); color:var(--text);
+    border:1px solid var(--line); border-radius:10px;
+    padding:10px 12px; font:inherit; font-size:15px; outline:none;
+  }
+  .field textarea{resize:vertical; min-height:74px;}
+  .sheet .row{display:flex;gap:10px;margin-top:6px;}
+  .sheet .row button{
+    flex:1; padding:12px; border-radius:12px; font-size:15px; font-weight:600; border:none;
+  }
+  .primary{background:var(--accent);color:#fff;}
+  .ghost{background:transparent;color:var(--dim);border:1px solid var(--line)!important;}
+</style>
+</head>
+<body>
+  <header>
+    <span>小聊</span>
+    <div>
+      <button id="clearBtn">清空</button>
+      <button id="setBtn">设置</button>
+    </div>
+  </header>
+
+  <div id="msgs"></div>
+
+  <div id="composer">
+    <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+    <button id="send">发送</button>
+  </div>
+
+  <div id="settings">
+    <div class="sheet">
+      <h2>设置</h2>
+      <div class="field">
+        <label>API Key</label>
+        <input id="sKey" type="password" placeholder="sk-..." autocomplete="off">
+      </div>
+      <div class="field">
+        <label>接口地址（默认 DeepSeek）</label>
+        <input id="sUrl" type="text" placeholder="https://api.deepseek.com">
+      </div>
+      <div class="field">
+        <label>模型</label>
+        <input id="sModel" type="text" placeholder="deepseek-chat">
+      </div>
+      <div class="field">
+        <label>系统提示词（可留空）</label>
+        <textarea id="sSys" placeholder="比如：回答简短一点"></textarea>
+      </div>
+      <div class="row">
+        <button class="ghost" id="sCancel">取消</button>
+        <button class="primary" id="sSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const msgsEl = $('msgs');
+  const inputEl = $('input');
+  const sendBtn = $('send');
+
+  const KEY_SET = 'chat_settings_v1';
+  const KEY_HIS = 'chat_history_v1';
+
+  let settings = loadSettings();
+  let history = loadHistory();
+  let busy = false;
+
+  function loadSettings(){
+    try{ return JSON.parse(localStorage.getItem(KEY_SET)) || {}; }
+    catch(e){ return {}; }
+  }
+  function saveSettings(){
+    localStorage.setItem(KEY_SET, JSON.stringify(settings));
+  }
+  function loadHistory(){
+    try{ return JSON.parse(localStorage.getItem(KEY_HIS)) || []; }
+    catch(e){ return []; }
+  }
+  function saveHistory(){
+    localStorage.setItem(KEY_HIS, JSON.stringify(history));
+  }
+
+  function addBubble(role, text){
+    const d = document.createElement('div');
+    d.className = 'bubble ' + role;
+    d.textContent = text;
+    msgsEl.appendChild(d);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+    return d;
+  }
+
+  function renderAll(){
+    msgsEl.innerHTML = '';
+    history.forEach(m => addBubble(m.role, m.content));
+    if(!history.length){
+      addBubble('assistant', '你好，我在。');
+    }
+  }
+
+  function openSettings(){
+    $('sKey').value = settings.apiKey || '';
+    $('sUrl').value = settings.baseUrl || 'https://api.deepseek.com';
+    $('sModel').value = settings.model || 'deepseek-chat';
+    $('sSys').value = settings.system || '';
+    $('settings').classList.add('on');
+  }
+  function closeSettings(){
+    $('settings').classList.remove('on');
+  }
+
+  $('setBtn').onclick = openSettings;
+  $('sCancel').onclick = closeSettings;
+  $('sSave').onclick = function(){
+    settings.apiKey = $('sKey').value.trim();
+    settings.baseUrl = $('sUrl').value.trim() || 'https://api.deepseek.com';
+    settings.model = $('sModel').value.trim() || 'deepseek-chat';
+    settings.system = $('sSys').value.trim();
+    saveSettings();
+    closeSettings();
+  };
+  $('settings').addEventListener('click', function(e){
+    if(e.target === $('settings')) closeSettings();
+  });
+
+  $('clearBtn').onclick = function(){
+    if(!history.length) return;
+    if(!confirm('清空当前对话？')) return;
+    history = [];
+    saveHistory();
+    renderAll();
+  };
+
+  inputEl.addEventListener('input', function(){
+    inputEl.style.height = 'auto';
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + 'px';
+  });
+
+  async function send(){
+    const text = inputEl.value.trim();
+    if(!text || busy) return;
+
+    if(!settings.apiKey){
+      openSettings();
+      return;
+    }
+
+    inputEl.value = '';
+    inputEl.style.height = '42px';
+
+    history.push({ role:'user', content:text });
+    saveHistory();
+    addBubble('user', text);
+
+    const bubble = addBubble('assistant', '…');
+    bubble.classList.add('pending');
+
+    busy = true;
+    sendBtn.disabled = true;
+
+    const body = {
+      model: settings.model || 'deepseek-chat',
+      stream: true,
+      messages: [
+        ...(settings.system ? [{ role:'system', content: settings.system }] : []),
+        ...history
+      ]
+    };
+
+    let full = '';
+    try{
+      const base = (settings.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+      const res = await fetch(base + '/chat/completions', {
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          'Authorization':'Bearer ' + settings.apiKey
+        },
+        body: JSON.stringify(body)
+      });
+
+      if(!res.ok){
+        const t = await res.text();
+        bubble.classList.remove('pending');
+        bubble.textContent = '出错了 ' + res.status + '：' + t.slice(0, 400);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while(true){
+        const { done, value } = await reader.read();
+        if(done) break;
+
+        buf += decoder.decode(value, { stream:true });
+
+        let nl;
+        while((nl = buf.indexOf('\n')) >= 0){
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+
+          if(!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if(data === '[DONE]') continue;
+
+          try{
+            const j = JSON.parse(data);
+            const delta = j.choices && j.choices[0] && j.choices[0].delta
+              ? (j.choices[0].delta.content || '') : '';
+            if(delta){
+              if(bubble.classList.contains('pending')){
+                bubble.classList.remove('pending');
+                bubble.textContent = '';
+              }
+              full += delta;
+              bubble.textContent = full;
+              msgsEl.scrollTop = msgsEl.scrollHeight;
+            }
+          }catch(e){ /* 忽略半截 JSON */ }
+        }
+      }
+
+      if(full){
+        history.push({ role:'assistant', content: full });
+        saveHistory();
+      }else{
+        bubble.classList.remove('pending');
+        bubble.textContent = '（没有返回内容）';
+      }
+    }catch(err){
+      bubble.classList.remove('pending');
+      bubble.textContent = '请求失败：' + err.message +
+        '\n如果是 CORS 或网络错误，需要加一层代理，告诉我我帮你写。';
+    }finally{
+      busy = false;
+      sendBtn.disabled = false;
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }
+  }
+
+  sendBtn.addEventListener('click', send);
+  inputEl.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' && !e.shiftKey && !e.isComposing){
+      e.preventDefault();
+      send();
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
